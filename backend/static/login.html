@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Login - Intranet Comms</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <main class="page" style="max-width: 560px; padding-top: 48px;">
+    <section class="card">
+      <h1 style="margin-bottom: 10px;">Intranet Communication Login</h1>
+      <div class="subtitle">Use your assigned account to enter terminal or controller workspace.</div>
+      <div style="height: 14px"></div>
+      <label for="usernameInput">Username</label>
+      <input id="usernameInput" type="text" />
+      <label for="passwordInput">Password</label>
+      <input id="passwordInput" type="password" />
+      <div style="height: 12px"></div>
+      <button id="loginBtn">Sign In</button>
+      <div style="height: 10px"></div>
+      <div class="status" id="loginStatus"></div>
+      <div style="height: 10px"></div>
+      <div class="banner">Default bootstrap users: admin/admin123, controller/controller123, terminal/terminal123</div>
+    </section>
+  </main>
+
+  <script src="/static/shared.js?v=5"></script>
+  <script>
+    function nextPath() {
+      const url = new URL(window.location.href);
+      return url.searchParams.get("next") || "";
+    }
+
+    function targetForRole(role) {
+      if (role === "terminal") return "/terminal";
+      return "/controller";
+    }
+
+    async function login() {
+      const status = AppUtils.$("loginStatus");
+      status.textContent = "";
+      try {
+        const res = await fetch("/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            username: AppUtils.$("usernameInput").value.trim(),
+            password: AppUtils.$("passwordInput").value,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data?.detail || "login failed");
+        }
+
+        AppUtils.setCurrentUser({ username: data.username, role: data.role });
+
+        const requested = nextPath();
+        if (requested === "/terminal" && data.role !== "terminal" && data.role !== "admin") {
+          throw new Error("this account cannot access terminal view");
+        }
+        if (requested === "/controller" && data.role !== "controller" && data.role !== "admin") {
+          throw new Error("this account cannot access controller view");
+        }
+
+        window.location.href = requested || targetForRole(data.role);
+      } catch (err) {
+        AppUtils.clearAuth();
+        status.textContent = err.message;
+      }
+    }
+
+    AppUtils.$("loginBtn").addEventListener("click", login);
+  </script>
+</body>
+</html>

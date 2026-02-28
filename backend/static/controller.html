@@ -1,0 +1,497 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Controller - Intranet Comms</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <main class="page">
+    <header>
+      <h1>Central Controller</h1>
+      <div class="subtitle">Control room dashboard</div>
+    </header>
+
+    <div class="grid">
+      <section class="card span-4">
+        <h2>Session</h2>
+        <div class="status" id="userInfo"></div>
+        <button id="logoutBtn" class="secondary">Logout</button>
+      </section>
+
+      <section class="card span-4">
+        <h2>Channel Join</h2>
+        <div class="status" id="connectionStatus">Disconnected</div>
+        <label for="channelSelect">Channel</label>
+        <select id="channelSelect"></select>
+        <div style="height: 10px"></div>
+        <button id="joinBtn">Join Channel</button>
+      </section>
+
+      <section class="card span-4">
+        <h2>Create Channel</h2>
+        <label for="channelName">New channel name</label>
+        <input id="channelName" type="text" maxlength="120" />
+        <div style="height: 10px"></div>
+        <button id="createChannelBtn" class="secondary">Create</button>
+        <div style="height: 10px"></div>
+        <div class="status" id="createChannelStatus"></div>
+      </section>
+
+      <section class="card span-6">
+        <h2>Current State</h2>
+        <div class="banner" id="stateFlag">No messages yet</div>
+        <div id="latestMessage"></div>
+      </section>
+
+      <section class="card span-6">
+        <h2>History (Controller Only)</h2>
+        <div class="history-list" id="historyList"></div>
+        <div style="height: 10px"></div>
+        <button id="loadMoreBtn" class="secondary">Load More</button>
+        <div style="height: 8px"></div>
+        <div class="status" id="historyStatus"></div>
+      </section>
+
+      <section class="card span-12" id="adminPanel" style="display:none;">
+        <h2>Admin: Users and ACL</h2>
+        <div class="row three">
+          <div>
+            <label for="newUsername">Username</label>
+            <input id="newUsername" type="text" />
+            <label for="newPassword">Password</label>
+            <input id="newPassword" type="password" />
+            <label for="newRole">Role</label>
+            <select id="newRole">
+              <option value="terminal">terminal</option>
+              <option value="controller">controller</option>
+              <option value="admin">admin</option>
+            </select>
+            <div style="height:10px"></div>
+            <button id="createUserBtn" class="secondary">Create User</button>
+          </div>
+          <div>
+            <label for="userSelect">Select User</label>
+            <select id="userSelect"></select>
+            <label for="activeSelect">Set Active</label>
+            <select id="activeSelect">
+              <option value="true">Active</option>
+              <option value="false">Inactive</option>
+            </select>
+            <div style="height:10px"></div>
+            <button id="setActiveBtn" class="secondary">Update Active</button>
+            <label for="resetPassword">Reset Password</label>
+            <input id="resetPassword" type="password" />
+            <div style="height:10px"></div>
+            <button id="resetPasswordBtn" class="secondary">Reset Password</button>
+          </div>
+          <div>
+            <label for="aclChannelSelect">ACL Channel</label>
+            <select id="aclChannelSelect"></select>
+            <label for="aclUsername">Username</label>
+            <select id="aclUsername"></select>
+            <label for="aclAllow">Allow Access</label>
+            <select id="aclAllow">
+              <option value="true">Grant</option>
+              <option value="false">Revoke</option>
+            </select>
+            <div style="height:10px"></div>
+            <button id="updateAclBtn" class="secondary">Update ACL</button>
+          </div>
+        </div>
+        <div style="height:10px"></div>
+        <div class="status" id="adminStatus"></div>
+      </section>
+
+      <section class="card span-12">
+        <h2>Send Message</h2>
+        <div class="row two">
+          <div>
+            <label for="messageInput">Message</label>
+            <textarea id="messageInput" maxlength="2000" placeholder="Type a message"></textarea>
+          </div>
+          <div>
+            <label for="fileInput">Attachment (optional)</label>
+            <input id="fileInput" type="file" accept="image/png,image/jpeg,image/webp,video/mp4" />
+            <div style="height: 10px"></div>
+            <button id="sendBtn">Send</button>
+          </div>
+        </div>
+        <div style="height: 10px"></div>
+        <div class="status" id="sendStatus"></div>
+      </section>
+    </div>
+  </main>
+
+  <script src="/static/shared.js?v=5"></script>
+  <script>
+    const state = {
+      ws: null,
+      joinedChannelId: null,
+      role: null,
+      username: null,
+      nextCursor: null,
+      users: [],
+    };
+
+    function wsUrl() {
+      const proto = window.location.protocol === "https:" ? "wss" : "ws";
+      return `${proto}://${window.location.host}/ws`;
+    }
+
+    function setStatus(text) {
+      AppUtils.$("connectionStatus").textContent = text;
+    }
+
+    function updateStateFlag(flag) {
+      AppUtils.$("stateFlag").textContent = AppUtils.stateText(flag);
+    }
+
+    async function logout() {
+      try {
+        await AppUtils.apiFetch("/api/auth/logout", { method: "POST" });
+      } catch (_) {
+      } finally {
+        if (state.ws) state.ws.close();
+        AppUtils.clearAuth();
+        window.location.href = "/login";
+      }
+    }
+
+    async function loadChannels() {
+      const channels = await AppUtils.apiFetch("/api/channels");
+      const select = AppUtils.$("channelSelect");
+      const aclSelect = AppUtils.$("aclChannelSelect");
+      AppUtils.clearNode(select);
+      AppUtils.clearNode(aclSelect);
+      channels.forEach((ch) => {
+        const opt = document.createElement("option");
+        opt.value = ch.id;
+        opt.textContent = `${ch.id} - ${ch.name}`;
+        select.appendChild(opt);
+
+        const aclOpt = document.createElement("option");
+        aclOpt.value = ch.id;
+        aclOpt.textContent = `${ch.id} - ${ch.name}`;
+        aclSelect.appendChild(aclOpt);
+      });
+    }
+
+    async function loadUsers() {
+      if (state.role !== "admin") return;
+      state.users = await AppUtils.apiFetch("/api/admin/users");
+      const userSelect = AppUtils.$("userSelect");
+      const aclUserSelect = AppUtils.$("aclUsername");
+      AppUtils.clearNode(userSelect);
+      AppUtils.clearNode(aclUserSelect);
+      state.users.forEach((u) => {
+        const opt = document.createElement("option");
+        opt.value = u.id;
+        opt.textContent = `${u.username} (${u.role}) ${u.is_active ? "active" : "inactive"}`;
+        userSelect.appendChild(opt);
+
+        if (u.role !== "admin") {
+          const aclOpt = document.createElement("option");
+          aclOpt.value = u.username;
+          aclOpt.textContent = `${u.username} (${u.role})`;
+          aclUserSelect.appendChild(aclOpt);
+        }
+      });
+    }
+
+    async function createUser() {
+      const status = AppUtils.$("adminStatus");
+      try {
+        await AppUtils.apiFetch("/api/admin/users", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            username: AppUtils.$("newUsername").value.trim(),
+            password: AppUtils.$("newPassword").value,
+            role: AppUtils.$("newRole").value,
+            is_active: true,
+          }),
+        });
+        status.textContent = "User created";
+        AppUtils.$("newUsername").value = "";
+        AppUtils.$("newPassword").value = "";
+        AppUtils.$("newRole").value = "terminal";
+        await loadUsers();
+      } catch (err) {
+        status.textContent = err.message;
+      }
+    }
+
+    async function setUserActive() {
+      const status = AppUtils.$("adminStatus");
+      const userId = Number(AppUtils.$("userSelect").value);
+      const isActive = AppUtils.$("activeSelect").value === "true";
+      try {
+        await AppUtils.apiFetch(`/api/admin/users/${userId}/active`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ is_active: isActive }),
+        });
+        status.textContent = "User status updated";
+        await loadUsers();
+      } catch (err) {
+        status.textContent = err.message;
+      }
+    }
+
+    async function resetUserPassword() {
+      const status = AppUtils.$("adminStatus");
+      const userId = Number(AppUtils.$("userSelect").value);
+      try {
+        await AppUtils.apiFetch(`/api/admin/users/${userId}/reset-password`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ new_password: AppUtils.$("resetPassword").value }),
+        });
+        status.textContent = "Password reset";
+      } catch (err) {
+        status.textContent = err.message;
+      }
+    }
+
+    async function updateAcl() {
+      const status = AppUtils.$("adminStatus");
+      const channelId = Number(AppUtils.$("aclChannelSelect").value);
+      try {
+        await AppUtils.apiFetch(`/api/channels/${channelId}/acl`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            username: AppUtils.$("aclUsername").value,
+            allow: AppUtils.$("aclAllow").value === "true",
+          }),
+        });
+        status.textContent = "ACL updated";
+      } catch (err) {
+        status.textContent = err.message;
+      }
+    }
+
+    async function createChannel() {
+      const name = AppUtils.$("channelName").value.trim();
+      const status = AppUtils.$("createChannelStatus");
+      status.textContent = "";
+      if (!name) {
+        status.textContent = "Channel name required";
+        return;
+      }
+
+      try {
+        await AppUtils.apiFetch("/api/channels", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name }),
+        });
+        status.textContent = "Channel created";
+        AppUtils.$("channelName").value = "";
+        await loadChannels();
+      } catch (err) {
+        status.textContent = err.message;
+      }
+    }
+
+    async function fetchLatest(channelId) {
+      const data = await AppUtils.apiFetch(`/api/channels/${channelId}/latest`);
+      updateStateFlag(data.state_flag);
+      AppUtils.renderMessage(AppUtils.$("latestMessage"), data.latest_message);
+    }
+
+    function appendHistoryItem(msg) {
+      const list = AppUtils.$("historyList");
+      const item = document.createElement("div");
+      item.className = "message";
+
+      const meta = document.createElement("div");
+      meta.className = "message-meta";
+      meta.textContent = `${msg.sender_role} • ${AppUtils.formatTimestamp(msg.created_at)} • id ${msg.id}`;
+
+      const body = document.createElement("div");
+      body.textContent = msg.text || "(no text)";
+
+      item.appendChild(meta);
+      item.appendChild(body);
+      AppUtils.renderAttachments(item, msg.attachments || []);
+      list.appendChild(item);
+    }
+
+    async function loadHistory(initial = false) {
+      const status = AppUtils.$("historyStatus");
+      if (!state.joinedChannelId) return;
+      if (initial) {
+        AppUtils.clearNode(AppUtils.$("historyList"));
+        state.nextCursor = null;
+      }
+
+      try {
+        let url = `/api/channels/${state.joinedChannelId}/history?limit=20`;
+        if (state.nextCursor) {
+          url += `&cursor=${encodeURIComponent(state.nextCursor)}`;
+        }
+        const data = await AppUtils.apiFetch(url);
+        data.items.forEach((msg) => appendHistoryItem(msg));
+        state.nextCursor = data.next_cursor;
+        status.textContent = state.nextCursor ? "More messages available" : "End of history";
+        AppUtils.$("loadMoreBtn").disabled = !state.nextCursor;
+      } catch (err) {
+        status.textContent = err.message;
+      }
+    }
+
+    function connectSocketAndJoin(channelId) {
+      if (!state.role) {
+        AppUtils.$("sendStatus").textContent = "Login first";
+        return;
+      }
+      if (state.ws) state.ws.close();
+      state.ws = new WebSocket(wsUrl());
+      setStatus("Connecting...");
+      const joinTimeout = setTimeout(() => {
+        if (!state.joinedChannelId && state.ws && state.ws.readyState === WebSocket.CONNECTING) {
+          setStatus("Connection timeout (check LAN/firewall)");
+        }
+      }, 7000);
+
+      state.ws.onopen = () => {
+        setStatus("Socket open, joining channel...");
+        state.ws.send(JSON.stringify({
+          type: "join",
+          channel_id: channelId,
+          role: state.role,
+          }));
+      };
+
+      state.ws.onmessage = (event) => {
+        const payload = JSON.parse(event.data);
+
+        if (payload.type === "joined") {
+          clearTimeout(joinTimeout);
+          state.joinedChannelId = payload.channel_id;
+          setStatus(`Connected to channel ${payload.channel_id}`);
+          fetchLatest(payload.channel_id).catch((err) => {
+            AppUtils.$("sendStatus").textContent = err.message;
+          });
+          loadHistory(true);
+          return;
+        }
+
+        if (payload.type === "channel_update" && payload.channel_id === state.joinedChannelId) {
+          updateStateFlag(payload.state_flag);
+          AppUtils.renderMessage(AppUtils.$("latestMessage"), payload.message);
+          loadHistory(true);
+          return;
+        }
+
+        if (payload.type === "error") {
+          clearTimeout(joinTimeout);
+          setStatus(`Connection error: ${payload.message}`);
+          AppUtils.$("sendStatus").textContent = payload.message;
+          if (!state.joinedChannelId) {
+            state.ws.close();
+          }
+        }
+      };
+
+      state.ws.onerror = () => {
+        clearTimeout(joinTimeout);
+        setStatus("WebSocket error");
+      };
+
+      state.ws.onclose = () => {
+        clearTimeout(joinTimeout);
+        setStatus("Disconnected");
+      };
+    }
+
+    async function uploadIfNeeded(channelId) {
+      const fileInput = AppUtils.$("fileInput");
+      const file = fileInput.files[0];
+      if (!file) return [];
+
+      const form = new FormData();
+      form.append("file", file);
+      const res = await fetch(`/api/channels/${channelId}/attachments?role=${encodeURIComponent(state.role)}`, {
+        method: "POST",
+        body: form,
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data?.detail || "upload failed");
+      }
+      return [data.attachment_id];
+    }
+
+    async function sendMessage() {
+      const status = AppUtils.$("sendStatus");
+      status.textContent = "";
+
+      const channelId = state.joinedChannelId;
+      if (!channelId || !state.ws || state.ws.readyState !== WebSocket.OPEN) {
+        status.textContent = "Join a channel first.";
+        return;
+      }
+
+      const text = AppUtils.$("messageInput").value.trim();
+      let attachmentIds = [];
+
+      try {
+        attachmentIds = await uploadIfNeeded(channelId);
+      } catch (err) {
+        status.textContent = `Upload error: ${err.message}`;
+        return;
+      }
+
+      if (!text && attachmentIds.length === 0) {
+        status.textContent = "Message cannot be empty.";
+        return;
+      }
+
+      state.ws.send(JSON.stringify({
+        type: "send_message",
+        channel_id: channelId,
+        role: state.role,
+        text,
+        attachment_ids: attachmentIds,
+      }));
+
+      AppUtils.$("messageInput").value = "";
+      AppUtils.$("fileInput").value = "";
+      status.textContent = "Message sent.";
+    }
+
+    AppUtils.$("logoutBtn").addEventListener("click", logout);
+    AppUtils.$("joinBtn").addEventListener("click", () => {
+      const channelId = Number(AppUtils.$("channelSelect").value);
+      if (!channelId) return;
+      connectSocketAndJoin(channelId);
+    });
+    AppUtils.$("createChannelBtn").addEventListener("click", createChannel);
+    AppUtils.$("sendBtn").addEventListener("click", sendMessage);
+    AppUtils.$("loadMoreBtn").addEventListener("click", () => loadHistory(false));
+    AppUtils.$("createUserBtn").addEventListener("click", createUser);
+    AppUtils.$("setActiveBtn").addEventListener("click", setUserActive);
+    AppUtils.$("resetPasswordBtn").addEventListener("click", resetUserPassword);
+    AppUtils.$("updateAclBtn").addEventListener("click", updateAcl);
+
+    (async () => {
+      const me = await AppUtils.requireAuth(["controller", "admin"]);
+      if (!me) return;
+      state.role = me.role;
+      state.username = me.username;
+      AppUtils.$("userInfo").textContent = `${state.username} (${state.role})`;
+
+      if (state.role === "admin") {
+        AppUtils.$("adminPanel").style.display = "block";
+      }
+
+      await loadChannels();
+      await loadUsers();
+    })();
+  </script>
+</body>
+</html>

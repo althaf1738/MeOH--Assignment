@@ -1,0 +1,11 @@
+services:
+  intranet-comms:
+    build: .
+    container_name: intranet-comms
+    ports:
+      - "8000:8000"
+    environment:
+      - JWT_SECRET=replace-me
+    volumes:
+      - ./backend/data:/app/backend/data
+      - ./backend/uploads:/app/backend/uploads
